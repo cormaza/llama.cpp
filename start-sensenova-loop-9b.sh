@@ -29,14 +29,18 @@ REASONING="on"
 
 HOST="0.0.0.0"
 PORT=8080
-SLOTS=1
+SLOTS=2
+ENABLE_KV_UNIFIED=1
 CTX_SIZE=131072
 BATCH_SIZE=2048
 UBATCH_SIZE=512
+CHECKPOINT_MIN_STEP=2048
 KV_QUANT=""
 GPU_LAYERS=99
 THREADS=8
-TEMP="1.0"
+IMAGE_MIN_TOKENS=1024
+REASONING_BUDGET=""
+TEMP="0.6"
 TOP_P="0.95"
 TOP_K="20"
 MIN_P="0.0"
@@ -49,6 +53,7 @@ parse_tokens() {
     val="${val//[[:space:]]/}"
     case "${val}" in
         512k|524288) echo 524288; return ;;
+        384k|393216) echo 393216; return ;;
         256k|262144) echo 262144; return ;;
         192k|196608) echo 196608; return ;;
         128k|131072) echo 131072; return ;;
@@ -87,39 +92,48 @@ Starts llama-server for SenseNova-Loop-9B (32 physical -> 56 looped layers,
 42 linear + 14 full attention, embedded MTP draft head, vision projector).
 Tuned for AMD Radeon RX 9060 XT (16 GB VRAM, ROCm / HIP gfx1200) with >=128k context.
 
-Recommended defaults:
-  - Q5_K_M + mmproj-F16 + q8_0 KV @ 128k (~12.3 GiB total VRAM)
-  - Q4_K_M + mmproj-F16 + q4_0 KV for >128k (up to 256k, ~11.7 GiB total VRAM)
-  - Q8_0 + mmproj-F16 auto-selects q4_0 KV at >=128k (~13.5 GiB total VRAM)
+Recommended defaults (tuned for Hermes agent + RX 9060 XT 16 GB):
+  - Q5_K_M + mmproj-F16 + q8_0 KV @ 128k, -np 2 -kvu (~12.6 GiB total VRAM)
+  - Q5_K_M + mmproj-F16 + q8_0 KV @ 192k, -np 2 -kvu (~14.4 GiB, tight with vision)
+  - Q5_K_M + mmproj-F16 + q4_0 KV @ 256k, -np 2 -kvu (~12.8-13.1 GiB, native max before YaRN)
+  - Q4_K_M + mmproj-F16 + q4_0 KV @ 256k (~12.0 GiB) or 384k (~14.1 GiB)
+  - Q8_0 + mmproj-F16 auto-selects q4_0 KV at >=128k (~13.7 GiB)
+  - Unified KV (-kvu) + 2 slots (-np 2) + checkpoints (-cms 2048) prevent aux calls from evicting main chat
   - MTP enabled (--spec-type draft-mtp --spec-draft-n-max 3)
-  - Sampling: temp 1.0, top_p 0.95, top_k 20, min_p 0.0, presence_penalty 0.0
+  - Agent sampling: temp 0.6, top_p 0.95, top_k 20, min_p 0.0, presence_penalty 0.0
 
 Options:
-  -m, --model PATH          Path to GGUF file (auto-detected if omitted)
-  -a, --alias NAMES         Model alias list (default: ${ALIAS})
-  --mmproj PATH             Path to mmproj GGUF (auto-detected if omitted)
-  --no-mmproj               Disable vision projector (text-only mode)
-  --no-mtp                  Disable MTP speculative decoding
-  --draft-n N               MTP max draft tokens (default: ${DRAFT_N_MAX})
-  -c, --ctx, --ctx-size N   Context size, supports 128k/192k/256k/512k (default: ${CTX_SIZE})
-  -np, --slots N            Parallel slots (default: ${SLOTS})
-  -ngl, --gpu-layers N      GPU layers to offload (default: ${GPU_LAYERS})
-  -b, --batch-size N        Logical batch size (default: ${BATCH_SIZE})
-  -ub, --ubatch-size N      Physical micro-batch size (default: ${UBATCH_SIZE})
-  --kv-quant TYPE           KV cache quant: f16|q8_0|q4_0 (auto: q8_0 <=128k, q4_0 >128k or Q8_0)
-  --reasoning MODE          Reasoning mode: on|off|auto (default: ${REASONING})
-  --thinking                Alias for --reasoning on
-  --no-thinking             Alias for --reasoning off
-  --temp N                  Sampling temperature (default: ${TEMP})
-  --top-p N                 Top-p sampling (default: ${TOP_P})
-  --top-k N                 Top-k sampling (default: ${TOP_K})
-  --min-p N                 Min-p sampling (default: ${MIN_P})
-  --presence-penalty N      Presence penalty (default: ${PRESENCE_PENALTY})
-  -t, --threads N           CPU threads (default: ${THREADS})
-  -p, --port PORT           Server port (default: ${PORT})
-  --host HOST               Host address to bind (default: ${HOST})
-  --skip-arch-check         Skip binary check for sensenova_loop support
-  -h, --help                Show this help message
+  -m, --model PATH             Path to GGUF file (auto-detected if omitted)
+  -a, --alias NAMES            Model alias list (default: ${ALIAS})
+  --mmproj PATH                Path to mmproj GGUF (auto-detected if omitted)
+  --no-mmproj                  Disable vision projector (text-only mode, frees ~1 GiB VRAM)
+  --image-min-tokens N         Minimum image tokens for mmproj grounding (default: ${IMAGE_MIN_TOKENS}, 0 = omit)
+  --no-mtp                     Disable MTP speculative decoding
+  --draft-n N                  MTP max draft tokens (default: ${DRAFT_N_MAX})
+  -c, --ctx, --ctx-size N      Context size: 128k/192k/256k/384k/512k (default: ${CTX_SIZE})
+  -np, --slots N               Parallel slots (default: ${SLOTS})
+  -kvu, --kv-unified           Share single unified KV buffer across slots (default: enabled)
+  -no-kvu, --no-kv-unified     Disable unified KV buffer
+  -cms, --checkpoint-min-step N  Context checkpoint min step in tokens (default: ${CHECKPOINT_MIN_STEP})
+  -ngl, --gpu-layers N         GPU layers to offload (default: ${GPU_LAYERS})
+  -b, --batch-size N           Logical batch size (default: ${BATCH_SIZE})
+  -ub, --ubatch-size N         Physical micro-batch size (default: ${UBATCH_SIZE})
+  --kv-quant TYPE              KV cache quant: f16|q8_0|q4_0 (auto: q8_0 <=192k, q4_0 >192k or Q8_0)
+  --reasoning MODE             Reasoning mode: on|off|auto (default: ${REASONING})
+  --reasoning-budget N         Thinking token budget (-1 unlimited, 0 instant end; default: unset)
+  --thinking                   Alias for --reasoning on
+  --no-thinking                Alias for --reasoning off
+  --creative                   Use upstream default temp=1.0 instead of agent temp=0.6
+  --temp N                     Sampling temperature (default: ${TEMP})
+  --top-p N                    Top-p sampling (default: ${TOP_P})
+  --top-k N                    Top-k sampling (default: ${TOP_K})
+  --min-p N                    Min-p sampling (default: ${MIN_P})
+  --presence-penalty N         Presence penalty (default: ${PRESENCE_PENALTY})
+  -t, --threads N              CPU threads (default: ${THREADS})
+  -p, --port PORT              Server port (default: ${PORT})
+  --host HOST                  Host address to bind (default: ${HOST})
+  --skip-arch-check            Skip binary check for sensenova_loop support
+  -h, --help                   Show this help message
 EOF
     exit 0
 }
@@ -130,17 +144,23 @@ while [[ $# -gt 0 ]]; do
         -a|--alias) ALIAS="$2"; shift 2 ;;
         --mmproj) MMPROJ_PATH="$2"; shift 2 ;;
         --no-mmproj) ENABLE_MMPROJ=0; shift ;;
+        --image-min-tokens) IMAGE_MIN_TOKENS="$2"; shift 2 ;;
         --no-mtp) ENABLE_MTP=0; shift ;;
         --draft-n) DRAFT_N_MAX="$2"; shift 2 ;;
         -c|--ctx|--ctx-size) CTX_SIZE="$(parse_tokens "$2")"; shift 2 ;;
         -np|--slots) SLOTS="$2"; shift 2 ;;
+        -kvu|--kv-unified) ENABLE_KV_UNIFIED=1; shift ;;
+        -no-kvu|--no-kv-unified) ENABLE_KV_UNIFIED=0; shift ;;
+        -cms|--checkpoint-min-step) CHECKPOINT_MIN_STEP="$2"; shift 2 ;;
         -ngl|--gpu-layers) GPU_LAYERS="$2"; shift 2 ;;
         -b|--batch-size) BATCH_SIZE="$2"; shift 2 ;;
         -ub|--ubatch-size) UBATCH_SIZE="$2"; shift 2 ;;
         --kv-quant) KV_QUANT="$2"; shift 2 ;;
         --reasoning) REASONING="$2"; shift 2 ;;
+        --reasoning-budget) REASONING_BUDGET="$2"; shift 2 ;;
         --thinking) REASONING="on"; shift ;;
         --no-thinking) REASONING="off"; shift ;;
+        --creative) TEMP="1.0"; shift ;;
         --temp) TEMP="$2"; shift 2 ;;
         --top-p) TOP_P="$2"; shift 2 ;;
         --top-k) TOP_K="$2"; shift 2 ;;
@@ -203,9 +223,9 @@ fi
 MODEL_BASENAME="$(basename "${MODEL_PATH}")"
 
 if [[ -z "${KV_QUANT}" ]]; then
-    if [[ "${CTX_SIZE}" -gt 131072 ]]; then
+    if [[ "${CTX_SIZE}" -gt 196608 ]]; then
         KV_QUANT="q4_0"
-        echo -e "${YELLOW}[INFO] Context > 128k (${CTX_SIZE}); auto-selecting KV cache quant: q4_0${NC}"
+        echo -e "${YELLOW}[INFO] Context > 192k (${CTX_SIZE}); auto-selecting KV cache quant: q4_0${NC}"
     elif [[ "${MODEL_BASENAME}" == *"Q8_0"* && "${CTX_SIZE}" -ge 131072 ]]; then
         KV_QUANT="q4_0"
         echo -e "${YELLOW}[INFO] Q8_0 weights with >=128k context on 16 GB VRAM; auto-selecting KV cache quant: q4_0${NC}"
@@ -236,10 +256,29 @@ if [[ "${ENABLE_MMPROJ}" -eq 1 ]]; then
     fi
     if [[ -n "${MMPROJ_PATH}" && -f "${MMPROJ_PATH}" ]]; then
         MMPROJ_ARGS=("--mmproj" "${MMPROJ_PATH}")
-        MMPROJ_STATUS="${MMPROJ_PATH}"
+        if [[ "${IMAGE_MIN_TOKENS}" -gt 0 ]]; then
+            MMPROJ_ARGS+=("--image-min-tokens" "${IMAGE_MIN_TOKENS}")
+            MMPROJ_STATUS="${MMPROJ_PATH} (min_tokens=${IMAGE_MIN_TOKENS})"
+        else
+            MMPROJ_STATUS="${MMPROJ_PATH}"
+        fi
     else
         echo -e "${YELLOW}[WARN] mmproj not found; running text-only.${NC}"
     fi
+fi
+
+KVU_ARG="-no-kvu"
+KVU_STATUS="split"
+if [[ "${ENABLE_KV_UNIFIED}" -eq 1 ]]; then
+    KVU_ARG="-kvu"
+    KVU_STATUS="unified"
+fi
+
+REASONING_ARGS=(--reasoning "${REASONING}")
+REASONING_STATUS="${REASONING}"
+if [[ -n "${REASONING_BUDGET}" ]]; then
+    REASONING_ARGS+=(--reasoning-budget "${REASONING_BUDGET}")
+    REASONING_STATUS="${REASONING} (budget=${REASONING_BUDGET})"
 fi
 
 echo -e "${BOLD}${CYAN}=== SenseNova-Loop-9B Server (ROCm / HIP) ===${NC}"
@@ -247,10 +286,10 @@ echo -e "${BOLD}Model:${NC}            ${CYAN}${MODEL_PATH}${NC}"
 echo -e "${BOLD}Architecture:${NC}     ${GREEN}sensenova_loop (32 physical -> 56 looped layers + mHC)${NC}"
 echo -e "${BOLD}MTP Speculative:${NC}  ${GREEN}${MTP_STATUS}${NC}"
 echo -e "${BOLD}Vision Projector:${NC} ${GREEN}${MMPROJ_STATUS}${NC}"
-echo -e "${BOLD}Context:${NC}          ${GREEN}${CTX_SIZE} ($(format_tokens_k "${CTX_SIZE}"), slots=${SLOTS}, KV=${KV_QUANT})${NC}"
+echo -e "${BOLD}Context:${NC}          ${GREEN}${CTX_SIZE} ($(format_tokens_k "${CTX_SIZE}"), slots=${SLOTS}, ${KVU_STATUS}, KV=${KV_QUANT}, cms=${CHECKPOINT_MIN_STEP})${NC}"
 echo -e "${BOLD}Batch / uBatch:${NC}   ${GREEN}${BATCH_SIZE} / ${UBATCH_SIZE}${NC}"
 echo -e "${BOLD}GPU Layers (-ngl):${NC}${GREEN}${GPU_LAYERS} (-sm none, -fa on)${NC}"
-echo -e "${BOLD}Reasoning:${NC}        ${GREEN}${REASONING}${NC}"
+echo -e "${BOLD}Reasoning:${NC}        ${GREEN}${REASONING_STATUS}${NC}"
 echo -e "${BOLD}Sampling:${NC}         ${GREEN}temp=${TEMP} top_p=${TOP_P} top_k=${TOP_K} min_p=${MIN_P} presence=${PRESENCE_PENALTY}${NC}"
 echo -e "${BOLD}Web UI:${NC}           ${CYAN}http://${LOCAL_IP}:${PORT}${NC}"
 echo -e "${BOLD}OpenAI API Base:${NC}  ${CYAN}http://${LOCAL_IP}:${PORT}/v1${NC}\n"
@@ -262,6 +301,8 @@ exec "${SERVER_BIN}" \
     --port "${PORT}" \
     -c "${CTX_SIZE}" \
     -np "${SLOTS}" \
+    "${KVU_ARG}" \
+    -cms "${CHECKPOINT_MIN_STEP}" \
     -b "${BATCH_SIZE}" \
     -ub "${UBATCH_SIZE}" \
     -ctk "${KV_QUANT}" \
@@ -271,7 +312,7 @@ exec "${SERVER_BIN}" \
     -fa on \
     -t "${THREADS}" \
     --jinja \
-    --reasoning "${REASONING}" \
+    "${REASONING_ARGS[@]}" \
     --temp "${TEMP}" \
     --top-p "${TOP_P}" \
     --top-k "${TOP_K}" \
